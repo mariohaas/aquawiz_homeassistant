@@ -2,19 +2,19 @@
   "domain": "aquawiz",
   "name": "AquaWiz",
   "codeowners": [
-    "@datalexum"
+    "@mariohaas"
   ],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/datalexum/aquawiz-homeassistant",
+  "documentation": "https://github.com/mariohaas/aquawiz_homeassistant",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/datalexum/aquawiz-homeassistant/issues",
+  "issue_tracker": "https://github.com/mariohaas/aquawiz_homeassistant/issues",
   "loggers": [
     "custom_components.aquawiz"
   ],
   "requirements": [
     "aiohttp>=3.8.0"
   ],
-  "version": "1.1.1"
+  "version": "1.1.2"
 }
