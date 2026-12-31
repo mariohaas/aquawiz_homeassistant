@@ -1,6 +1,7 @@
 """Tests for AquaWiz coordinator."""
 import pytest
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.core import HomeAssistant
@@ -18,6 +19,12 @@ class TestAquaWizDataUpdateCoordinator:
         """Mock Home Assistant."""
         hass = MagicMock(spec=HomeAssistant)
         return hass
+
+    @pytest.fixture(autouse=True)
+    def clock(self):
+        """Use a deterministic today's date matching the sample fixture."""
+        with patch("custom_components.aquawiz.coordinator.dt_util.now", return_value=datetime(2024, 2, 1, 12, tzinfo=UTC)) as clock, patch("custom_components.aquawiz.coordinator.dt_util.get_default_time_zone", return_value=UTC):
+            yield clock
 
     @pytest.fixture
     def coordinator(self, mock_hass, mock_config_entry):
@@ -40,7 +47,7 @@ class TestAquaWizDataUpdateCoordinator:
             "max_dosing_per_hour": 41,
             "target_kh": 7.2,
         }
-        coordinator.api.get_device_data.return_value = mock_api_data_response
+        coordinator.api.get_local_day_data.return_value = mock_api_data_response
         coordinator.api.parse_sensor_data.return_value = [mock_parsed_sensor_data]
         coordinator._historical_backfill_done = True  # Skip backfill for this test
 
@@ -53,14 +60,14 @@ class TestAquaWizDataUpdateCoordinator:
         assert result["data"]["target_kh"] == 7.2
         assert result["device_id"] == "test_device_123"
         assert "last_update" in result
-        coordinator.api.get_device_data.assert_called_once()
+        coordinator.api.get_local_day_data.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_update_data_api_error(self, coordinator):
         """Test data update with API error."""
         coordinator.api.get_device_config.return_value = {}
         coordinator.api.parse_device_config.return_value = {"ml_per_dkh": 0}
-        coordinator.api.get_device_data.side_effect = AquaWizAPIError("API Error")
+        coordinator.api.get_local_day_data.side_effect = AquaWizAPIError("API Error")
 
         with pytest.raises(UpdateFailed, match="Error communicating with API"):
             await coordinator._async_update_data()
@@ -75,7 +82,7 @@ class TestAquaWizDataUpdateCoordinator:
             "max_dosing_per_hour": 41,
             "target_kh": 7.2,
         }
-        coordinator.api.get_device_data.return_value = {"results": []}
+        coordinator.api.get_local_day_data.return_value = {"results": []}
         coordinator.api.parse_sensor_data.return_value = []
         coordinator._historical_backfill_done = True
 
@@ -148,7 +155,7 @@ class TestAquaWizDataUpdateCoordinator:
         """Test that first update triggers historical backfill."""
         coordinator.api.get_device_config.return_value = {}
         coordinator.api.parse_device_config.return_value = {"ml_per_dkh": 582}
-        coordinator.api.get_device_data.return_value = mock_api_data_response
+        coordinator.api.get_local_day_data.return_value = mock_api_data_response
         coordinator.api.parse_sensor_data.return_value = [mock_parsed_sensor_data]
         coordinator.api.get_historical_data.return_value = []
 
@@ -164,7 +171,7 @@ class TestAquaWizDataUpdateCoordinator:
         coordinator._historical_backfill_done = True
         coordinator.api.get_device_config.return_value = {}
         coordinator.api.parse_device_config.return_value = {"ml_per_dkh": 582}
-        coordinator.api.get_device_data.return_value = mock_api_data_response
+        coordinator.api.get_local_day_data.return_value = mock_api_data_response
         coordinator.api.parse_sensor_data.return_value = [mock_parsed_sensor_data]
 
         with patch.object(coordinator, '_backfill_historical_data') as mock_backfill:
@@ -176,7 +183,7 @@ class TestAquaWizDataUpdateCoordinator:
     async def test_update_data_config_fetch_failure(self, coordinator, mock_api_data_response, mock_parsed_sensor_data):
         """Test that data update continues when config fetch fails."""
         coordinator.api.get_device_config.side_effect = AquaWizAPIError("Config fetch failed")
-        coordinator.api.get_device_data.return_value = mock_api_data_response
+        coordinator.api.get_local_day_data.return_value = mock_api_data_response
         coordinator.api.parse_sensor_data.return_value = [mock_parsed_sensor_data]
         coordinator._historical_backfill_done = True
 
@@ -185,5 +192,67 @@ class TestAquaWizDataUpdateCoordinator:
         # Should still return measurement data
         assert result["data"]["alkalinity"] == mock_parsed_sensor_data["alkalinity"]
         assert result["device_id"] == "test_device_123"
+        assert result["data"]["dosing_today"] is None
         # _ml_per_dkh defaults to 0, so parse_sensor_data is called with 0
         coordinator.api.parse_sensor_data.assert_called_once_with(mock_api_data_response, 0)
+
+    @pytest.mark.asyncio
+    async def test_midnight_retains_last_real_measurement(self, coordinator, clock, mock_parsed_sensor_data):
+        """Do not clear measurement states or add yesterday's dose to today."""
+        tz = ZoneInfo("Europe/Berlin")
+        prior = dict(mock_parsed_sensor_data, timestamp=datetime(2024, 12, 31, 22, 32, tzinfo=UTC))
+        new = dict(mock_parsed_sensor_data, timestamp=datetime(2024, 12, 31, 23, 32, tzinfo=UTC), alkalinity=8.7, dosing=2.0, dkh_dosed=0.2)
+        coordinator._historical_backfill_done = True
+        coordinator.api.parse_device_config.return_value = {"ml_per_dkh": 10}
+        with patch("custom_components.aquawiz.coordinator.dt_util.get_default_time_zone", return_value=tz):
+            clock.return_value = datetime(2024, 12, 31, 23, 55, tzinfo=tz)
+            coordinator.api.parse_sensor_data.return_value = [prior]
+            result = await coordinator._async_update_data()
+            assert result["data"]["dosing_today"] == 25.0
+
+            clock.return_value = datetime(2025, 1, 1, 0, 5, tzinfo=tz)
+            coordinator.api.parse_sensor_data.side_effect = [[], [prior]]
+            result = await coordinator._async_update_data()
+            assert result["data"]["timestamp"] == prior["timestamp"]
+            assert result["data"]["alkalinity"] == prior["alkalinity"]
+            assert result["data"]["dosing_today"] == 0
+            assert coordinator.api.get_local_day_data.call_args.args[3] == date(2024, 12, 31)
+
+            clock.return_value = datetime(2025, 1, 1, 0, 40, tzinfo=tz)
+            coordinator.api.parse_sensor_data.side_effect = None
+            coordinator.api.parse_sensor_data.return_value = [new, new]
+            result = await coordinator._async_update_data()
+            assert result["data"]["timestamp"] == new["timestamp"]
+            assert result["data"]["alkalinity"] == 8.7
+            assert result["data"]["dosing_today"] == 2.0
+
+            # A temporarily empty response later today cannot erase the known dose.
+            coordinator.api.parse_sensor_data.return_value = []
+            result = await coordinator._async_update_data()
+            assert result["data"]["timestamp"] == new["timestamp"]
+            assert result["data"]["dosing_today"] == 2.0
+
+    @pytest.mark.asyncio
+    async def test_restart_after_midnight_falls_back_to_yesterday(self, coordinator, clock, mock_parsed_sensor_data):
+        """A new coordinator has no cached reading and must fetch the previous day."""
+        clock.return_value = datetime(2024, 2, 2, 0, 5, tzinfo=UTC)
+        coordinator._historical_backfill_done = True
+        coordinator.api.parse_device_config.return_value = {"ml_per_dkh": 582}
+        coordinator.api.parse_sensor_data.side_effect = [[], [mock_parsed_sensor_data]]
+        result = await coordinator._async_update_data()
+        assert result["data"]["timestamp"] == mock_parsed_sensor_data["timestamp"]
+        assert result["data"]["dosing_today"] == 0
+        assert coordinator.api.get_local_day_data.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_previous_day_error_preserves_cached_measurement(self, coordinator, clock, mock_parsed_sensor_data):
+        """An optional historical request failure is not a new measurement."""
+        clock.return_value = datetime(2024, 2, 2, 0, 5, tzinfo=UTC)
+        coordinator._historical_backfill_done = True
+        coordinator._last_measurement = mock_parsed_sensor_data.copy()
+        coordinator.api.parse_device_config.return_value = {"ml_per_dkh": 582}
+        coordinator.api.parse_sensor_data.return_value = []
+        coordinator.api.get_local_day_data.side_effect = [{"results": []}, AquaWizAPIError("Unavailable")]
+        result = await coordinator._async_update_data()
+        assert result["data"]["timestamp"] == mock_parsed_sensor_data["timestamp"]
+        assert result["data"]["dosing_today"] == 0

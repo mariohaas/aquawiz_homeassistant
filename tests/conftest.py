@@ -92,9 +92,9 @@ def mock_api_config_response():
 @pytest.fixture
 def mock_parsed_sensor_data():
     """Mock parsed sensor data."""
-    from datetime import datetime
+    from datetime import UTC, datetime
     return {
-        "timestamp": datetime.fromtimestamp(1706745600),
+        "timestamp": datetime.fromtimestamp(1706745600, UTC),
         "alkalinity": 8.5,
         "dkh_dosed": 2.5,
         "dosing": 1455.0,  # 2.5 dKH * 582 ml/dKH

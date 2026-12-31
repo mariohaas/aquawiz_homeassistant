@@ -15,6 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from . import AquaWizConfigEntry
 from .const import (
@@ -101,7 +102,11 @@ class AquaWizSensorEntity(CoordinatorEntity[AquaWizDataUpdateCoordinator], Senso
         if self.coordinator.data:
             data = self.coordinator.data.get("data", {})
             if "timestamp" in data:
-                attrs["last_measurement"] = data["timestamp"].isoformat()
+                timestamp = data["timestamp"]
+                # Preserve the existing local wall-clock attribute for automation
+                # compatibility; expose an unambiguous UTC timestamp as well.
+                attrs["last_measurement"] = dt_util.as_local(timestamp).replace(tzinfo=None).isoformat()
+                attrs["last_measurement_utc"] = timestamp.isoformat()
         return attrs
 
 

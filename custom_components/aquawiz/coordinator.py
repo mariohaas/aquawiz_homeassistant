@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import AquaWizAPI, AquaWizAPIError
 from .const import CONF_DEVICE_ID, CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL, DOMAIN
@@ -29,6 +30,9 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._last_successful_update: datetime | None = None
         self._historical_backfill_done = False
         self._ml_per_dkh: float = 0
+        self._measurement_day: date | None = None
+        self._daily_measurements: dict[datetime, dict[str, Any]] = {}
+        self._last_measurement: dict[str, Any] | None = None
 
         update_interval = timedelta(
             seconds=entry.options.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
@@ -50,43 +54,72 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 raw_config = await self.api.get_device_config(
                     self._username, self._password, self._device_id
                 )
-                config_data = self.api.parse_device_config(raw_config)
+                config_data = self.api.parse_device_config(raw_config).copy()
                 self._ml_per_dkh = config_data.pop("ml_per_dkh", 0)
             except AquaWizAPIError as exc:
                 _LOGGER.warning("Failed to fetch device config: %s", exc)
 
-            # Get current day's data
-            current_data = await self.api.get_device_data(
-                self._username, self._password, self._device_id
+            # Use Home Assistant's configured timezone, not the host timezone.
+            now = dt_util.now()
+            timezone = dt_util.get_default_time_zone()
+            today = now.astimezone(timezone).date()
+            current_data = await self.api.get_local_day_data(
+                self._username, self._password, self._device_id, today, timezone, now
             )
-
             parsed_data = self.api.parse_sensor_data(current_data, self._ml_per_dkh)
+            if self._measurement_day != today:
+                self._daily_measurements.clear()
+                self._measurement_day = today
+            # Preserve already received points if a later successful response is
+            # temporarily incomplete. Repeated timestamps must not double dose.
+            for point in parsed_data:
+                if point["timestamp"].astimezone(timezone).date() == today:
+                    self._daily_measurements[point["timestamp"]] = point
+
+            candidates = list(self._daily_measurements.values())
+            if not candidates:
+                # After midnight, yesterday may contain the latest real reading.
+                # Also works on a fresh startup before today's first measurement.
+                try:
+                    previous_data = await self.api.get_local_day_data(
+                        self._username, self._password, self._device_id,
+                        today - timedelta(days=1), timezone, now,
+                    )
+                    candidates = self.api.parse_sensor_data(previous_data, self._ml_per_dkh)
+                except AquaWizAPIError as exc:
+                    _LOGGER.debug("Could not retrieve previous day's measurements: %s", exc)
+
+            if candidates:
+                latest = max(candidates, key=lambda point: point["timestamp"])
+                if (
+                    self._last_measurement is None
+                    or latest["timestamp"] >= self._last_measurement["timestamp"]
+                ):
+                    self._last_measurement = latest.copy()
 
             # If this is the first successful update, try to backfill historical data
             if not self._historical_backfill_done:
                 await self._backfill_historical_data()
                 self._historical_backfill_done = True
 
-            self._last_successful_update = datetime.now()
+            self._last_successful_update = dt_util.utcnow()
 
-            # Return the latest data point or empty dict if no data
-            if parsed_data:
-                latest_data = max(parsed_data, key=lambda x: x["timestamp"])
-                latest_data["dosing_today"] = round(
-                    sum(p.get("dosing", 0) for p in parsed_data), 2
-                )
-                latest_data.update(config_data)
-                return {
-                    "data": latest_data,
-                    "device_id": self._device_id,
-                    "last_update": self._last_successful_update,
-                }
-            else:
-                return {
-                    "data": config_data,
-                    "device_id": self._device_id,
-                    "last_update": self._last_successful_update,
-                }
+            # Never give a retained reading a new measurement timestamp.
+            latest_data = (self._last_measurement or {}).copy()
+            latest_data.update(config_data)
+            # A successful empty calendar day has no reported dosing yet.
+            # Yesterday's retained reading must never enter today's sum.
+            daily_dkh = sum(p["dkh_dosed"] for p in self._daily_measurements.values())
+            latest_data["dosing_today"] = (
+                round(daily_dkh * self._ml_per_dkh, 2)
+                if self._ml_per_dkh > 0 or daily_dkh == 0
+                else None
+            )
+            return {
+                "data": latest_data,
+                "device_id": self._device_id,
+                "last_update": self._last_successful_update,
+            }
 
         except AquaWizAPIError as exc:
             raise UpdateFailed(f"Error communicating with API: {exc}")
@@ -95,7 +128,7 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Backfill historical data if Home Assistant was offline."""
         try:
             # Look back up to 7 days for historical data
-            start_date = datetime.now() - timedelta(days=7)
+            start_date = dt_util.now() - timedelta(days=7)
             
             _LOGGER.info("Starting historical data backfill for device %s", self._device_id)
             
