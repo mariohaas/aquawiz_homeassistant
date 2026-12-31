@@ -1,6 +1,5 @@
 name: Tests
 
-# Trusted branches only; hosted runners until private runners are ready.
 on:
   push:
   workflow_dispatch:
@@ -11,21 +10,22 @@ permissions:
 jobs:
   unit-tests:
     if: github.repository == 'mariohaas/aquawiz_homeassistant'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, aquawiz, trusted]
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          python-version: "3.12"
+          enable-cache: false
       - name: Run tests in a temporary virtual environment
         shell: bash
         run: |
           set -euo pipefail
+          echo "$RUNNER_NAME"
           venv="$(mktemp -d "${RUNNER_TEMP}/aquawiz-test.XXXXXX")"
           trap 'rm -rf -- "$venv"' EXIT
-          python -m venv "$venv"
+          uv venv --python 3.12 --seed "$venv"
           "$venv/bin/python" -m pip install --no-cache-dir -r requirements-test.txt
           "$venv/bin/python" -m pytest
