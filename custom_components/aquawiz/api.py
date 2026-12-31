@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
 
 import aiohttp
+from homeassistant.util import dt as dt_util
 
 from .const import API_AUTH_ENDPOINT, API_BASE_URL, API_QUERY_ENDPOINT
 
@@ -116,9 +117,12 @@ class AquaWizAPI:
         await self._ensure_authenticated(username, password)
         
         if date is None:
-            date = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-        
-        date_str = date.strftime("%Y-%m-%dT%H:%M:%S.%fZ")[:-3] + "Z"
+            date = dt_util.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        elif date.tzinfo is None:
+            date = date.replace(tzinfo=dt_util.get_default_time_zone())
+
+        # The graph endpoint accepts UTC instants, not local wall-clock time.
+        date_str = date.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         
         session = await self._get_session()
         headers = {
@@ -194,6 +198,47 @@ class AquaWizAPI:
             "target_kh": float(config_response.get("field8", 0)) / 1000,
         }
 
+    async def get_local_day_data(
+        self,
+        username: str,
+        password: str,
+        device_id: str,
+        day: date,
+        timezone: tzinfo,
+        now: datetime,
+    ) -> dict[str, Any]:
+        """Fetch and deduplicate the measurements of one local calendar day.
+
+        The graph endpoint appears to cover 24 hours from the supplied instant.
+        A 25-hour local day needs a second window; a 23-hour day needs filtering.
+        Do the arithmetic in UTC so repeated local hours stay distinct.
+        """
+        start = datetime.combine(day, time.min, timezone).astimezone(UTC)
+        end = datetime.combine(day + timedelta(days=1), time.min, timezone).astimezone(UTC)
+        now_utc = now.astimezone(UTC)
+        points: dict[int, list[Any]] = {}
+        window = start
+
+        while window < end and window <= now_utc:
+            response = await self.get_device_data(username, password, device_id, window)
+            results = response.get("results")
+            if not isinstance(results, list):
+                raise AquaWizAPIError("Graph response is missing its results list")
+            for point in results:
+                try:
+                    timestamp = datetime.fromtimestamp(point[0] / 1000, UTC)
+                except (IndexError, TypeError, ValueError, OverflowError, OSError) as exc:
+                    raise AquaWizAPIError("Invalid graph measurement timestamp") from exc
+                if start <= timestamp < end and timestamp <= now_utc:
+                    points[point[0]] = point
+            window += timedelta(days=1)
+
+        return {
+            "device": device_id,
+            "sample_size": len(points),
+            "results": [points[key] for key in sorted(points)],
+        }
+
     async def get_historical_data(
         self,
         username: str,
@@ -203,22 +248,32 @@ class AquaWizAPI:
         end_date: datetime | None = None,
     ) -> list[dict[str, Any]]:
         """Get historical data for a date range."""
+        now = dt_util.now()
+        timezone = dt_util.get_default_time_zone()
         if end_date is None:
-            end_date = datetime.now()
-        
+            end_date = now
+
+        def local_date(value: datetime) -> date:
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=timezone)
+            return value.astimezone(timezone).date()
+
         all_data = []
-        current_date = start_date.replace(hour=0, minute=0, second=0, microsecond=0)
+        current_date = local_date(start_date)
+        last_date = local_date(end_date)
         
-        while current_date <= end_date:
+        while current_date <= last_date:
             try:
-                data = await self.get_device_data(username, password, device_id, current_date)
+                data = await self.get_local_day_data(
+                    username, password, device_id, current_date, timezone, now
+                )
                 all_data.append(data)
                 
                 # Rate limiting - wait between requests
                 await asyncio.sleep(0.5)
                 
             except AquaWizAPIError as exc:
-                _LOGGER.warning("Failed to get data for %s: %s", current_date.date(), exc)
+                _LOGGER.warning("Failed to get data for %s: %s", current_date, exc)
             
             current_date += timedelta(days=1)
         
@@ -234,7 +289,7 @@ class AquaWizAPI:
                 timestamp_ms = result[0]
                 data_fields = result[1]
 
-                timestamp = datetime.fromtimestamp(timestamp_ms / 1000)
+                timestamp = datetime.fromtimestamp(timestamp_ms / 1000, UTC)
 
                 # Parse the fields based on the API documentation
                 alkalinity = data_fields.get("field22", 0) / 1000  # dKH

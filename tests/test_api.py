@@ -230,3 +230,57 @@ class TestAquaWizAPI:
         await api_client.close()
         
         mock_session.close.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("local_date,expected", [
+        ((2026, 1, 1), "2025-12-31T23:00:00.000Z"),
+        ((2026, 7, 1), "2026-06-30T22:00:00.000Z"),
+    ])
+    async def test_graph_uses_utc_for_local_midnight(self, api_client, local_date, expected):
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("Europe/Berlin")
+        api_client._access_token = "test_token"
+        api_client._token_expires = datetime.now() + timedelta(hours=1)
+        with patch("aiohttp.ClientSession.get") as mock_get, patch("custom_components.aquawiz.api.dt_util.now", return_value=datetime(*local_date, 0, 5, tzinfo=tz)):
+            response = AsyncMock()
+            response.status = 200
+            response.json.return_value = {"results": []}
+            mock_get.return_value.__aenter__.return_value = response
+            await api_client.get_device_data("user", "password", "device")
+            assert mock_get.call_args.args[0].endswith(f"?date={expected}")
+        await api_client.close()
+
+    @pytest.mark.asyncio
+    async def test_25_hour_day_queries_second_window_and_deduplicates(self, api_client):
+        from datetime import UTC, date
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("Europe/Berlin")
+        day = date(2026, 10, 25)
+        start = datetime(2026, 10, 24, 22, tzinfo=UTC)
+        first = datetime(2026, 10, 25, 0, 30, tzinfo=UTC)
+        second = datetime(2026, 10, 25, 1, 30, tzinfo=UTC)
+        last = datetime(2026, 10, 25, 22, 30, tzinfo=UTC)
+        following_day = datetime(2026, 10, 25, 23, tzinfo=UTC)
+        row = lambda stamp: [int(stamp.timestamp() * 1000), {"field22": 8000}]
+        with patch.object(api_client, "get_device_data", new_callable=AsyncMock) as fetch:
+            fetch.side_effect = [{"results": [row(second), row(first)]}, {"results": [row(second), row(last), row(following_day)]}]
+            result = await api_client.get_local_day_data("user", "password", "device", day, tz, following_day)
+            assert [call.args[3] for call in fetch.call_args_list] == [start, start + timedelta(days=1)]
+            parsed = api_client.parse_sensor_data(result)
+            assert [point["timestamp"] for point in parsed] == [first, second, last]
+
+    @pytest.mark.asyncio
+    async def test_23_hour_day_excludes_next_local_day(self, api_client):
+        from datetime import UTC, date
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("Europe/Berlin")
+        day = date(2026, 3, 29)
+        last = datetime(2026, 3, 29, 21, 59, tzinfo=UTC)
+        next_day = datetime(2026, 3, 29, 22, tzinfo=UTC)
+        row = lambda stamp: [int(stamp.timestamp() * 1000), {"field22": 8000}]
+        with patch.object(api_client, "get_device_data", new_callable=AsyncMock) as fetch:
+            fetch.return_value = {"results": [row(last), row(next_day)]}
+            result = await api_client.get_local_day_data("user", "password", "device", day, tz, next_day)
+            assert fetch.call_count == 1
+            assert api_client.parse_sensor_data(result)[0]["timestamp"] == last
+            assert result["sample_size"] == 1

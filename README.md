@@ -1,5 +1,7 @@
 # AquaWiz Home Assistant Integration
 
+This fork is based on [datalexum/aquawiz_homeassistant](https://github.com/datalexum/aquawiz_homeassistant). It preserves the `aquawiz` integration domain and existing entity unique IDs.
+
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/custom-components/hacs)
 
 A Home Assistant integration for AquaWiz Alkalinity Monitoring devices. This integration allows you to monitor your reef tank's alkalinity, pH levels, and dosing data directly in Home Assistant.
@@ -103,6 +105,12 @@ logger:
     custom_components.aquawiz: debug
 ```
 
+### Midnight and daylight saving time
+
+Daily requests use Home Assistant's configured timezone and convert the start of the local calendar day to UTC. The integration keeps the most recent real measurement if the new day is temporarily empty, including after a restart. Today's reported dosing is calculated separately from the retained reading, and duplicate measurement timestamps are counted only once.
+
+The existing `last_measurement` attribute remains in local wall-clock format for compatibility. Use the new `last_measurement_utc` attribute for unambiguous time comparisons, especially during daylight saving time transitions. Measurements are not interpolated or assigned a new timestamp. An actual API request failure still makes the sensors unavailable.
+
 ## Development
 
 ### Project Structure
@@ -135,6 +143,8 @@ logger:
 ```
 
 ### Running Tests
+
+The pinned test environment uses Python 3.12 and Home Assistant 2025.1.4. This is a unit-test baseline, not a declaration of the newest supported Home Assistant release.
 
 1. Install test dependencies:
    ```bash
