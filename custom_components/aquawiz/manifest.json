@@ -1,14 +1,20 @@
 {
   "domain": "aquawiz",
-  "name": "AquaWiz Alkalinity Monitor (Unofficial)",
-  "codeowners": ["@datalexum"],
+  "name": "AquaWiz",
+  "codeowners": [
+    "@datalexum"
+  ],
   "config_flow": true,
   "dependencies": [],
   "documentation": "https://github.com/datalexum/aquawiz-homeassistant",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/datalexum/aquawiz-homeassistant/issues",
-  "loggers": ["custom_components.aquawiz"],
-  "requirements": ["aiohttp>=3.8.0"],
+  "loggers": [
+    "custom_components.aquawiz"
+  ],
+  "requirements": [
+    "aiohttp>=3.8.0"
+  ],
   "version": "1.1.1"
 }
