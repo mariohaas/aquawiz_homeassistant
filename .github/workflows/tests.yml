@@ -1,6 +1,6 @@
 name: Tests
 
-# Trusted branches only: never execute external PR code on private runners.
+# Trusted branches only; hosted runners until private runners are ready.
 on:
   push:
   workflow_dispatch:
@@ -11,7 +11,7 @@ permissions:
 jobs:
   unit-tests:
     if: github.repository == 'mariohaas/aquawiz_homeassistant'
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -29,3 +29,20 @@ jobs:
           python -m venv "$venv"
           "$venv/bin/python" -m pip install --no-cache-dir -r requirements-test.txt
           "$venv/bin/python" -m pytest
+
+  cancel-obsolete-run:
+    if: github.repository == 'mariohaas/aquawiz_homeassistant' && github.ref == 'refs/heads/fix/midnight-data-gap' && github.event_name == 'push' && github.event.head_commit.message == 'Temporarily use GitHub-hosted CI and cancel queued runner job'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the obsolete queued self-hosted job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status="$(gh api repos/mariohaas/aquawiz_homeassistant/actions/runs/52939926885 --jq '.status')"
+          if [ "$status" != completed ]; then
+            gh api --method POST repos/mariohaas/aquawiz_homeassistant/actions/runs/52939926885/cancel
+          fi
