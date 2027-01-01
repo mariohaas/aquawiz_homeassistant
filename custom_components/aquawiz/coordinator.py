@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .diagnostics import numeric_settings
+from .diagnostics import numeric_settings, recent_measurements
 from .api import AquaWizAPI, AquaWizAPIError
 from .const import CONF_DEVICE_ID, CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL, DOMAIN
 
@@ -31,6 +31,8 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._last_successful_update: datetime | None = None
         self._historical_backfill_done = False
         self.kh_settings: dict[str, float] = {}
+        self.settings_read_utc: str | None = None
+        self.diagnostic_samples: dict[str, dict[str, float]] = {}
         self._ml_per_dkh: float = 0
         self._measurement_day: date | None = None
         self._daily_measurements: dict[datetime, dict[str, Any]] = {}
@@ -51,14 +53,16 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Update data via library."""
         try:
             # Fetch device config for dosing calculation and config sensors
-            self.kh_settings = {}
+            settings = {}
+            settings_read = None
             config_data: dict[str, Any] = {}
             try:
                 raw_config = await self.api.get_device_config(
                     self._username, self._password, self._device_id
                 )
-                self.kh_settings = numeric_settings(raw_config)
-                factor = self.kh_settings.get("field5")
+                settings = numeric_settings(raw_config)
+                settings_read = dt_util.utcnow().isoformat()
+                factor = settings.get("field5")
                 config_data = self.api.parse_device_config(
                     {**raw_config, "field5": factor if factor is not None and factor >= 0 else 0}
                 ).copy()
@@ -68,6 +72,9 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             except AquaWizAPIError as exc:
                 _LOGGER.warning("Failed to fetch device config: %s", exc)
 
+            self.kh_settings = settings
+            self.settings_read_utc = settings_read
+
             # Use Home Assistant's configured timezone, not the host timezone.
             now = dt_util.now()
             timezone = dt_util.get_default_time_zone()
@@ -75,6 +82,7 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             current_data = await self.api.get_local_day_data(
                 self._username, self._password, self._device_id, today, timezone, now
             )
+            self.diagnostic_samples = recent_measurements(self.diagnostic_samples, current_data)
             parsed_data = self.api.parse_sensor_data(current_data, self._ml_per_dkh)
             if self._measurement_day != today:
                 self._daily_measurements.clear()
@@ -93,6 +101,9 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     previous_data = await self.api.get_local_day_data(
                         self._username, self._password, self._device_id,
                         today - timedelta(days=1), timezone, now,
+                    )
+                    self.diagnostic_samples = recent_measurements(
+                        self.diagnostic_samples, previous_data
                     )
                     candidates = self.api.parse_sensor_data(previous_data, self._ml_per_dkh)
                 except AquaWizAPIError as exc:
