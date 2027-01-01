@@ -92,7 +92,8 @@ class AquaWizSensorEntity(CoordinatorEntity[AquaWizDataUpdateCoordinator], Senso
         self._username = entry.data[CONF_USERNAME]
         
         self._attr_unique_id = f"{self._device_id}_{sensor_type}"
-        self._attr_name = name
+        if name is not None:
+            self._attr_name = name
         
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._device_id)},
