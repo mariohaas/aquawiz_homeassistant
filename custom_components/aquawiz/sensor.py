@@ -26,6 +26,7 @@ from .const import (
     ATTR_DOSING_CONTAINER_REMAINING,
     ATTR_DOSING_TODAY,
     ATTR_MAX_DOSING_PER_HOUR,
+    ATTR_ML_PER_DKH,
     ATTR_PH,
     ATTR_PH_O,
     ATTR_TARGET_KH,
@@ -54,6 +55,7 @@ async def async_setup_entry(
         AquaWizDosingContainerSensor(coordinator, entry),
         AquaWizMaxDosingPerHourSensor(coordinator, entry),
         AquaWizTargetKhSensor(coordinator, entry),
+        AquaWizDoseFactorSensor(coordinator, entry),
     ]
 
     async_add_entities(sensors)
@@ -346,3 +348,19 @@ class AquaWizTargetKhSensor(AquaWizSensorEntity):
             return None
         data = self.coordinator.data.get("data", {})
         return data.get(ATTR_TARGET_KH)
+
+
+
+class AquaWizDoseFactorSensor(AquaWizSensorEntity):
+    """Report the configured volume per dKH, independent of actual dosing."""
+
+    _attr_native_unit_of_measurement = "mL/dKH"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:eyedropper"
+
+    def __init__(self, coordinator: AquaWizDataUpdateCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, ATTR_ML_PER_DKH, "Dosiermenge pro dKH")
+
+    @property
+    def native_value(self) -> float | None:
+        return (self.coordinator.data or {}).get("data", {}).get(ATTR_ML_PER_DKH)

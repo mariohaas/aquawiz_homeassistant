@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from .diagnostics import numeric_settings
 from .api import AquaWizAPI, AquaWizAPIError
 from .const import CONF_DEVICE_ID, CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL, DOMAIN
 
@@ -29,6 +30,7 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._device_id = entry.data[CONF_DEVICE_ID]
         self._last_successful_update: datetime | None = None
         self._historical_backfill_done = False
+        self.kh_settings: dict[str, float] = {}
         self._ml_per_dkh: float = 0
         self._measurement_day: date | None = None
         self._daily_measurements: dict[datetime, dict[str, Any]] = {}
@@ -49,13 +51,20 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Update data via library."""
         try:
             # Fetch device config for dosing calculation and config sensors
+            self.kh_settings = {}
             config_data: dict[str, Any] = {}
             try:
                 raw_config = await self.api.get_device_config(
                     self._username, self._password, self._device_id
                 )
-                config_data = self.api.parse_device_config(raw_config).copy()
+                self.kh_settings = numeric_settings(raw_config)
+                factor = self.kh_settings.get("field5")
+                config_data = self.api.parse_device_config(
+                    {**raw_config, "field5": factor if factor is not None and factor >= 0 else 0}
+                ).copy()
                 self._ml_per_dkh = config_data.pop("ml_per_dkh", 0)
+                if factor is not None and factor >= 0:
+                    config_data["ml_per_dkh"] = factor
             except AquaWizAPIError as exc:
                 _LOGGER.warning("Failed to fetch device config: %s", exc)
 

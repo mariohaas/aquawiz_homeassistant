@@ -53,6 +53,7 @@ class TestAquaWizDataUpdateCoordinator:
 
         result = await coordinator._async_update_data()
 
+        assert result["data"]["ml_per_dkh"] == 582
         assert result["data"]["alkalinity"] == mock_parsed_sensor_data["alkalinity"]
         assert result["data"]["dosing_today"] == mock_parsed_sensor_data["dosing"]
         assert result["data"]["dosing_container_remaining"] == 671
@@ -189,6 +190,7 @@ class TestAquaWizDataUpdateCoordinator:
 
         result = await coordinator._async_update_data()
 
+        assert "ml_per_dkh" not in result["data"]
         # Should still return measurement data
         assert result["data"]["alkalinity"] == mock_parsed_sensor_data["alkalinity"]
         assert result["device_id"] == "test_device_123"
