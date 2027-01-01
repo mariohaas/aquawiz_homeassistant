@@ -142,7 +142,6 @@ class AquaWizPhSensor(AquaWizSensorEntity):
         """Initialize the pH sensor."""
         super().__init__(coordinator, entry, ATTR_PH, "pH")
         
-        self._attr_native_unit_of_measurement = "pH"
         self._attr_device_class = SensorDeviceClass.PH
         self._attr_state_class = SensorStateClass.MEASUREMENT
         self._attr_icon = "mdi:ph"
@@ -165,7 +164,6 @@ class AquaWizPhOSensor(AquaWizSensorEntity):
         """Initialize the pH(O) sensor."""
         super().__init__(coordinator, entry, ATTR_PH_O, "pH(O)")
         
-        self._attr_native_unit_of_measurement = "pH"
         self._attr_device_class = SensorDeviceClass.PH
         self._attr_state_class = SensorStateClass.MEASUREMENT
         self._attr_icon = "mdi:ph"
@@ -234,7 +232,6 @@ class AquaWizDeltaPhSensor(AquaWizSensorEntity):
         """Initialize the delta pH sensor."""
         super().__init__(coordinator, entry, ATTR_DELTA_PH, "ΔpH")
         
-        self._attr_native_unit_of_measurement = "pH"
         self._attr_device_class = SensorDeviceClass.PH
         self._attr_state_class = SensorStateClass.MEASUREMENT
         self._attr_icon = "mdi:delta"
