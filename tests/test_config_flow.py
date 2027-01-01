@@ -186,7 +186,10 @@ class TestAquaWizOptionsFlow:
     def options_flow(self, mock_config_entry):
         """Create options flow fixture."""
         from custom_components.aquawiz.config_flow import AquaWizOptionsFlowHandler
-        return AquaWizOptionsFlowHandler(mock_config_entry)
+        flow = AquaWizConfigFlow.async_get_options_flow(mock_config_entry)
+        # Home Assistant supplies the config entry through its managed property.
+        with patch.object(AquaWizOptionsFlowHandler, 'config_entry', new=mock_config_entry):
+            yield flow
 
     @pytest.mark.asyncio
     async def test_options_init_form(self, options_flow):
