@@ -32,6 +32,9 @@ class TestAquaWizDataUpdateCoordinator:
         with patch('custom_components.aquawiz.coordinator.AquaWizAPI'):
             coordinator = AquaWizDataUpdateCoordinator(mock_hass, mock_config_entry)
             coordinator.api = AsyncMock()
+            # Diagnostics consumes raw API dictionaries before parsing.
+            coordinator.api.get_device_config.return_value = {}
+            coordinator.api.get_local_day_data.return_value = {"results": []}
             # Sync methods must use MagicMock, not AsyncMock
             coordinator.api.parse_sensor_data = MagicMock()
             coordinator.api.parse_device_config = MagicMock()
