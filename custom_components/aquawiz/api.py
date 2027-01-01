@@ -5,6 +5,7 @@ import asyncio
 import logging
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
+from math import floor, isfinite
 
 import aiohttp
 from homeassistant.util import dt as dt_util
@@ -12,6 +13,34 @@ from homeassistant.util import dt as dt_util
 from .const import API_AUTH_ENDPOINT, API_BASE_URL, API_QUERY_ENDPOINT
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _nonnegative_number(value: Any) -> float | None:
+    """Parse optional device fields without inventing zero readings."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if isfinite(number) and number >= 0 else None
+
+
+def _life_factor(raw: Any) -> int | None:
+    """Convert field24 to the unitless integer shown by ReefManager."""
+    value = _nonnegative_number(raw)
+    return floor(value / 50 + 0.5) if value is not None else None
+
+
+def _probe_status(life_factor: int | None) -> str | None:
+    """Classify the displayed factor; 1000 is marked as a fault."""
+    if life_factor is None:
+        return None
+    if life_factor < 100:
+        return "warning"
+    if life_factor >= 1000:
+        return "error"
+    return "good"
 
 
 class AquaWizAPIError(Exception):
@@ -191,11 +220,16 @@ class AquaWizAPI:
 
     def parse_device_config(self, config_response: dict[str, Any]) -> dict[str, Any]:
         """Parse device config response into usable values."""
+        tolerance = _nonnegative_number(config_response.get("field15"))
+        firmware = _nonnegative_number(config_response.get("field7"))
         return {
             "ml_per_dkh": float(config_response.get("field5", 0)),
             "dosing_container_remaining": int(float(config_response.get("field14", 0))),
             "max_dosing_per_hour": int(float(config_response.get("field6", 0))),
             "target_kh": float(config_response.get("field8", 0)) / 1000,
+            "kh_tolerance": tolerance / 1000 if tolerance is not None else None,
+            "dosing_container_warning": _nonnegative_number(config_response.get("field16")),
+            "firmware_version": str(int(firmware)) if firmware is not None and firmware.is_integer() else None,
         }
 
     async def get_local_day_data(
@@ -301,6 +335,7 @@ class AquaWizAPI:
                 # Calculate delta pH and round to 3 decimal places
                 delta_ph = round(ph - ph_o, 3) if ph > 0 and ph_o > 0 else 0
 
+                life_factor = _life_factor(data_fields.get("field24"))
                 parsed_data.append({
                     "timestamp": timestamp,
                     "alkalinity": alkalinity,
@@ -309,6 +344,8 @@ class AquaWizAPI:
                     "ph": ph,
                     "ph_o": ph_o,
                     "delta_ph": delta_ph,
+                    "life_factor": life_factor,
+                    "probe_status": _probe_status(life_factor),
                 })
 
         return parsed_data

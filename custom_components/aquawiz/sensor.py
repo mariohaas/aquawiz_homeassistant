@@ -13,6 +13,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_USERNAME, UnitOfVolume
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
@@ -30,6 +31,11 @@ from .const import (
     ATTR_PH,
     ATTR_PH_O,
     ATTR_TARGET_KH,
+    ATTR_KH_TOLERANCE,
+    ATTR_DOSING_CONTAINER_WARNING,
+    ATTR_LIFE_FACTOR,
+    ATTR_PROBE_STATUS,
+    ATTR_FIRMWARE_VERSION,
     CONF_DEVICE_ID,
     DOMAIN,
 )
@@ -56,6 +62,11 @@ async def async_setup_entry(
         AquaWizMaxDosingPerHourSensor(coordinator, entry),
         AquaWizTargetKhSensor(coordinator, entry),
         AquaWizDoseFactorSensor(coordinator, entry),
+        AquaWizKHToleranceSensor(coordinator, entry),
+        AquaWizContainerWarningSensor(coordinator, entry),
+        AquaWizLifeFactorSensor(coordinator, entry),
+        AquaWizProbeStatusSensor(coordinator, entry),
+        AquaWizFirmwareSensor(coordinator, entry),
     ]
 
     async_add_entities(sensors)
@@ -71,7 +82,7 @@ class AquaWizSensorEntity(CoordinatorEntity[AquaWizDataUpdateCoordinator], Senso
         coordinator: AquaWizDataUpdateCoordinator,
         entry: ConfigEntry,
         sensor_type: str,
-        name: str,
+        name: str | None,
     ) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator)
@@ -88,7 +99,7 @@ class AquaWizSensorEntity(CoordinatorEntity[AquaWizDataUpdateCoordinator], Senso
             name=f"AquaWiz {self._device_id}",
             manufacturer="AquaWiz",
             model="Alkalinity Monitor",
-            sw_version="1.0",
+            sw_version=(coordinator.data or {}).get("data", {}).get(ATTR_FIRMWARE_VERSION),
             configuration_url="https://www.aquawiz.net",
         )
 
@@ -307,15 +318,16 @@ class AquaWizDosingContainerSensor(AquaWizSensorEntity):
 
 
 class AquaWizMaxDosingPerHourSensor(AquaWizSensorEntity):
-    """Max dosing per hour sensor for AquaWiz."""
+    """Maximum single dose; retain legacy unique ID for compatibility."""
 
     def __init__(
         self, coordinator: AquaWizDataUpdateCoordinator, entry: ConfigEntry
     ) -> None:
         """Initialize the max dosing per hour sensor."""
-        super().__init__(coordinator, entry, ATTR_MAX_DOSING_PER_HOUR, "Max Dosing Per Hour")
+        super().__init__(coordinator, entry, ATTR_MAX_DOSING_PER_HOUR, None)
+        self._attr_translation_key = ATTR_MAX_DOSING_PER_HOUR
 
-        self._attr_native_unit_of_measurement = "mL/h"
+        self._attr_native_unit_of_measurement = UnitOfVolume.MILLILITERS
         self._attr_state_class = SensorStateClass.MEASUREMENT
         self._attr_icon = "mdi:speedometer"
 
@@ -364,3 +376,59 @@ class AquaWizDoseFactorSensor(AquaWizSensorEntity):
     @property
     def native_value(self) -> float | None:
         return (self.coordinator.data or {}).get("data", {}).get(ATTR_ML_PER_DKH)
+
+
+class AquaWizDiagnosticSensor(AquaWizSensorEntity):
+    """Read-only diagnostic value with a translated name."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, entry, sensor_type):
+        super().__init__(coordinator, entry, sensor_type, None)
+        self._attr_translation_key = sensor_type
+
+    @property
+    def native_value(self) -> float | int | str | None:
+        return (self.coordinator.data or {}).get("data", {}).get(self._sensor_type)
+
+
+class AquaWizKHToleranceSensor(AquaWizDiagnosticSensor):
+    _attr_native_unit_of_measurement = "dKH"
+    _attr_icon = "mdi:plus-minus-variant"
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry, ATTR_KH_TOLERANCE)
+
+
+class AquaWizContainerWarningSensor(AquaWizDiagnosticSensor):
+    _attr_native_unit_of_measurement = UnitOfVolume.MILLILITERS
+    _attr_device_class = SensorDeviceClass.VOLUME
+    _attr_icon = "mdi:beaker-alert-outline"
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry, ATTR_DOSING_CONTAINER_WARNING)
+
+
+class AquaWizLifeFactorSensor(AquaWizDiagnosticSensor):
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 0
+    _attr_icon = "mdi:heart-pulse"
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry, ATTR_LIFE_FACTOR)
+
+
+class AquaWizProbeStatusSensor(AquaWizDiagnosticSensor):
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["warning", "good", "error"]
+    _attr_icon = "mdi:flask-outline"
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry, ATTR_PROBE_STATUS)
+
+
+class AquaWizFirmwareSensor(AquaWizDiagnosticSensor):
+    _attr_icon = "mdi:chip"
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry, ATTR_FIRMWARE_VERSION)

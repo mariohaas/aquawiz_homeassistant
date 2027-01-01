@@ -37,5 +37,32 @@
         }
       }
     }
+  },
+  "entity": {
+    "sensor": {
+      "kh_tolerance": {
+        "name": "KH tolerance"
+      },
+      "dosing_container_warning": {
+        "name": "Container warning threshold"
+      },
+      "life_factor": {
+        "name": "pH probe life factor"
+      },
+      "probe_status": {
+        "name": "pH probe status",
+        "state": {
+          "warning": "Warning",
+          "good": "Good",
+          "error": "Error"
+        }
+      },
+      "firmware_version": {
+        "name": "Firmware version"
+      },
+      "max_dosing_per_hour": {
+        "name": "Maximum single dose"
+      }
+    }
   }
 }

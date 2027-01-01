@@ -77,7 +77,22 @@ The integration creates the following sensors for your AquaWiz device:
 | Sensor | Unit | Description |
 |--------|------|-------------|
 | Target KH | dKH | Configured target alkalinity |
-| Max Dosing Per Hour | mL/h | Maximum dosing rate per hour |
+| Maximum single dose | mL | Safety limit per dose (legacy entity ID retained; previously labelled per hour) |
+| Dose factor | mL/dKH | Configured dosing factor |
+| KH tolerance | dKH | Configured tolerance |
+| Container warning threshold | mL | Configured low-fill warning threshold |
+| Firmware version | — | Device firmware reported by the API |
+
+### pH probe diagnostics
+
+The unitless Life Factor is decoded from `field24` as the nearest integer to `field24 / 50` (e.g. 30560 → 611, verified against the ReefManager display). It is not a percentage or an estimate of remaining service life. The separate probe status reports:
+
+- Below 100: Warning
+- 100 to 999: Good
+- 1000 or higher: Error (the display labels 1000 as an error)
+- Missing or invalid reading: unknown
+
+All new sensors are read-only. Undecoded fields are not exposed as entities.
 
 ## Data Storage
 

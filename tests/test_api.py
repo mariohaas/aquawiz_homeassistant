@@ -284,3 +284,45 @@ class TestAquaWizAPI:
             assert fetch.call_count == 1
             assert api_client.parse_sensor_data(result)[0]["timestamp"] == last
             assert result["sample_size"] == 1
+
+
+@pytest.mark.parametrize("raw,expected,status", [
+    (30560, 611, "good"),
+    ("30560", 611, "good"),
+    (0, 0, "warning"),
+    (4950, 99, "warning"),
+    (5000, 100, "good"),
+    (49950, 999, "good"),
+    (50000, 1000, "error"),
+    (51000, 1020, "error"),
+    (None, None, None),
+    ("invalid", None, None),
+    (float("nan"), None, None),
+    (-1, None, None),
+    (True, None, None),
+])
+def test_probe_life_factor(raw, expected, status):
+    point = AquaWizAPI().parse_sensor_data({
+        "results": [[0, {"field24": raw}]]
+    })[0]
+    assert point["life_factor"] == expected
+    assert point["probe_status"] == status
+
+
+def test_confirmed_device_fields():
+    config = AquaWizAPI().parse_device_config({
+        "field5": 706, "field6": 70, "field7": 41518,
+        "field8": 7500, "field14": 4825, "field15": 1400,
+        "field16": 1500,
+    })
+    assert config["firmware_version"] == "41518"
+    assert config["kh_tolerance"] == 1.4
+    assert config["dosing_container_warning"] == 1500
+    assert config["max_dosing_per_hour"] == 70
+
+
+def test_missing_optional_config_fields_are_unknown():
+    config = AquaWizAPI().parse_device_config({})
+    assert config["firmware_version"] is None
+    assert config["kh_tolerance"] is None
+    assert config["dosing_container_warning"] is None
