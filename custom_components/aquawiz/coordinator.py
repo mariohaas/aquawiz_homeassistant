@@ -1,6 +1,7 @@
 """DataUpdateCoordinator for AquaWiz."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -8,11 +9,13 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .diagnostics import numeric_settings, recent_measurements
 from .api import AquaWizAPI, AquaWizAPIError
+from .settings import decode, encode_changes, matches
 from .const import CONF_DEVICE_ID, CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -28,6 +31,8 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._username = entry.data[CONF_USERNAME]
         self._password = entry.data[CONF_PASSWORD]
         self._device_id = entry.data[CONF_DEVICE_ID]
+        self._cloud_lock = asyncio.Lock()
+        self.calibration_reference: float | None = None
         self._last_successful_update: datetime | None = None
         self._historical_backfill_done = False
         self.kh_settings: dict[str, float] = {}
@@ -50,6 +55,11 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     async def _async_update_data(self) -> dict[str, Any]:
+        """Serialize polling with explicit configuration writes."""
+        async with self._cloud_lock:
+            return await self._async_poll_data()
+
+    async def _async_poll_data(self) -> dict[str, Any]:
         """Update data via library."""
         try:
             # Fetch device config for dosing calculation and config sensors
@@ -60,11 +70,13 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 raw_config = await self.api.get_device_config(
                     self._username, self._password, self._device_id
                 )
+                if not isinstance(raw_config, dict):
+                    raise AquaWizAPIError("Invalid cloud settings")
                 settings = numeric_settings(raw_config)
                 settings_read = dt_util.utcnow().isoformat()
-                factor = settings.get("field5")
+                factor = decode("ml_per_dkh", raw_config, str(raw_config.get("serial", self._device_id)))
                 config_data = self.api.parse_device_config(
-                    {**raw_config, "field5": factor if factor is not None and factor >= 0 else 0}
+                    {**raw_config, "serial": raw_config.get("serial", self._device_id)}
                 ).copy()
                 self._ml_per_dkh = config_data.pop("ml_per_dkh", 0)
                 if factor is not None and factor >= 0:
@@ -91,6 +103,12 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # temporarily incomplete. Repeated timestamps must not double dose.
             for point in parsed_data:
                 if point["timestamp"].astimezone(timezone).date() == today:
+                    old = self._daily_measurements.get(point["timestamp"])
+                    if (old is not None and old.get("dkh_dosed") == point.get("dkh_dosed")
+                            and old.get("dose_factor", 0) > 0):
+                        point = {**point, "dosing": old["dosing"], "dose_factor": old["dose_factor"]}
+                    else:
+                        point = {**point, "dose_factor": self._ml_per_dkh}
                     self._daily_measurements[point["timestamp"]] = point
 
             candidates = list(self._daily_measurements.values())
@@ -111,10 +129,14 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             if candidates:
                 latest = max(candidates, key=lambda point: point["timestamp"])
-                if (
-                    self._last_measurement is None
-                    or latest["timestamp"] >= self._last_measurement["timestamp"]
-                ):
+                if self._last_measurement is None or latest["timestamp"] >= self._last_measurement["timestamp"]:
+                    old = self._last_measurement
+                    if (old is not None and latest["timestamp"] == old["timestamp"]
+                            and latest.get("dkh_dosed") == old.get("dkh_dosed")
+                            and old.get("dose_factor", 0) > 0):
+                        latest = {**latest, "dosing": old["dosing"], "dose_factor": old["dose_factor"]}
+                    else:
+                        latest = {**latest, "dose_factor": latest.get("dose_factor", self._ml_per_dkh)}
                     self._last_measurement = latest.copy()
 
             # If this is the first successful update, try to backfill historical data
@@ -129,10 +151,11 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             latest_data.update(config_data)
             # A successful empty calendar day has no reported dosing yet.
             # Yesterday's retained reading must never enter today's sum.
-            daily_dkh = sum(p["dkh_dosed"] for p in self._daily_measurements.values())
             latest_data["dosing_today"] = (
-                round(daily_dkh * self._ml_per_dkh, 2)
-                if self._ml_per_dkh > 0 or daily_dkh == 0
+                round(sum(p["dkh_dosed"] * p["dose_factor"]
+                          for p in self._daily_measurements.values()), 2)
+                if all(p["dkh_dosed"] == 0 or p["dose_factor"] > 0
+                       for p in self._daily_measurements.values())
                 else None
             )
             return {
@@ -143,6 +166,97 @@ class AquaWizDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         except AquaWizAPIError as exc:
             raise UpdateFailed(f"Error communicating with API: {exc}")
+
+    async def async_write_setting(self, key: str, value: float) -> None:
+        """Read fresh values, send exactly one write and verify cloud readback."""
+        async with self._cloud_lock:
+            try:
+                current = await self.api.get_device_config(
+                    self._username, self._password, self._device_id
+                )
+                if not isinstance(current, dict):
+                    raise ValueError("Invalid cloud settings")
+                fields = encode_changes(key, value, current, self._device_id)
+            except (AquaWizAPIError, ValueError, TimeoutError, KeyError, TypeError) as exc:
+                raise HomeAssistantError(
+                    "Cloud settings could not be validated. No change was sent."
+                ) from exc
+
+            if matches(current, fields):
+                try:
+                    self._publish_cloud_config(current)
+                except (ValueError, KeyError, TypeError, OverflowError) as exc:
+                    self._invalidate_cloud_settings()
+                    raise HomeAssistantError(
+                        "Cloud settings could not be decoded. No change was sent."
+                    ) from exc
+                if key == "kh_calibration" and value != 0:
+                    raise HomeAssistantError(
+                        "This KH reference is already stored in the cloud. "
+                        "Wait for the next measurement or disable calibration first."
+                    )
+                return
+
+            try:
+                await self.api.write_device_config(
+                    self._username, self._password, self._device_id, fields
+                )
+            except (AquaWizAPIError, TimeoutError) as exc:
+                self._invalidate_cloud_settings()
+                raise HomeAssistantError(
+                    "Cloud write not confirmed. Check the settings before trying again."
+                ) from exc
+
+            try:
+                readback = await self.api.get_device_config(
+                    self._username, self._password, self._device_id
+                )
+                if not isinstance(readback, dict):
+                    raise ValueError("Invalid cloud readback")
+                if str(readback.get("serial", self._device_id)).upper() != self._device_id.upper():
+                    raise ValueError("Controller serial does not match")
+                self._publish_cloud_config(readback)
+            except (AquaWizAPIError, ValueError, TimeoutError, KeyError, TypeError) as exc:
+                self._invalidate_cloud_settings()
+                raise HomeAssistantError(
+                    "Request sent, but cloud readback failed. Do not retry automatically; "
+                    "check the settings after the next measurement."
+                ) from exc
+
+            if not matches(readback, fields):
+                # Field14 may change during dosing; never pretend the whole write succeeded.
+                raise HomeAssistantError(
+                    "Request sent, but the cloud has not confirmed every requested value. "
+                    "Wait for synchronization and check again."
+                )
+
+    def _invalidate_cloud_settings(self) -> None:
+        """Disable controls until a new successful settings read."""
+        self.kh_settings = {}
+        self.settings_read_utc = None
+        self.async_update_listeners()
+
+    def _publish_cloud_config(self, raw: dict[str, Any]) -> None:
+        """Publish only real readback, retaining measurement data and timestamp."""
+        self.kh_settings = numeric_settings(raw)
+        self.settings_read_utc = dt_util.utcnow().isoformat()
+        serial = str(raw.get("serial", self._device_id))
+        factor = decode("ml_per_dkh", raw, serial)
+        config = self.api.parse_device_config({**raw, "serial": serial})
+        for key in ("target_kh", "max_dosing_per_hour", "dosing_container_remaining",
+                    "kh_tolerance", "dosing_container_warning"):
+            config[key] = decode(key, raw, serial)
+        if factor is None:
+            config["ml_per_dkh"] = None
+        else:
+            config["ml_per_dkh"] = factor
+            self._ml_per_dkh = factor
+        if self.last_update_success and self.data is not None:
+            self.async_set_updated_data({
+                **self.data, "data": {**self.data.get("data", {}), **config}
+            })
+        else:
+            self.async_update_listeners()
 
     async def _backfill_historical_data(self) -> None:
         """Backfill historical data if Home Assistant was offline."""

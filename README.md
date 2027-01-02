@@ -4,7 +4,7 @@ This fork is based on [datalexum/aquawiz_homeassistant](https://github.com/datal
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/custom-components/hacs)
 
-A Home Assistant integration for AquaWiz Alkalinity Monitoring devices. This integration allows you to monitor your reef tank's alkalinity, pH levels, and dosing data directly in Home Assistant.
+A Home Assistant integration for AquaWiz alkalinity monitors. Monitor KH, pH and dosing data and change documented device settings through the AquaWiz cloud.
 
 > **⚠️ DISCLAIMER:** This is an **unofficial integration** created by the community. This project is **not affiliated with, endorsed by, or supported by AquaWiz**. Use at your own risk. For official support, please contact AquaWiz directly.
 
@@ -13,7 +13,7 @@ A Home Assistant integration for AquaWiz Alkalinity Monitoring devices. This int
 - **Real-time monitoring**: Track alkalinity (dKH), pH, pH(O), dosing volumes, and more
 - **Calculated ΔpH**: Automatically calculates the difference between pH and pH(O)
 - **Dosing insights**: See the actual ml dosed per measurement, dKH adjusted, total ml dosed today, and dosing container fill level
-- **Device configuration**: Exposes target KH and max dosing rate from your device settings
+- **Device configuration**: Read settings and explicitly change supported KH1/KH2 configuration values via cloud controls
 - **Historical data**: Backfills up to 7 days of historical data when first set up
 - **Long-term storage**: All sensor data is stored in Home Assistant's recorder for long-term analysis
 - **Configurable polling**: Adjustable update interval (default: 10 minutes)
@@ -92,7 +92,34 @@ The unitless Life Factor is decoded from `field24` as the nearest integer to `fi
 - 1000 or higher: Error (the display labels 1000 as an error)
 - Missing or invalid reading: unknown
 
-All new sensors are read-only. Undecoded fields are not exposed as entities.
+All measurement sensors remain read-only and preserve their existing IDs. Undecoded fields are not exposed as entities.
+
+## Device controls / Gerätekonfiguration (ab 1.2.0)
+
+The controls appear in the **Configuration / Konfiguration** section of the existing device. They are separate entities, so existing sensors, dashboards and automations continue working. Explicit changes are sent to the AquaWiz cloud; normal polling and installation never write settings.
+
+| Einstellung | Cloud-Feld | Bedienung |
+|---|---|---|
+| Ziel-KH | field8 | dKH |
+| KH-Warnschwelle (E-Mail) | field15 | dKH |
+| Messintervall | field13 | 1–6 Stunden |
+| Ruhezeit Beginn / Ende | field13 | Gerätezeit 0–23 Uhr |
+| Dosierfaktor | field5 | mL/dKH |
+| Maximale Dosierung | field6 | mL, 0 stoppt die Dosierung |
+| Kanisterfüllstand | field14 | mL |
+| Füllstandswarnschwelle | field16 | mL |
+| KH-Kalibrierung | field10 | Referenzwert eingeben, dann „KH kalibrieren“ |
+| KH-Kalibrierung deaktivieren | field10 | separater Button, sendet 0 |
+
+Die maximale Dosierung ist in der AquaWiz-App als stündliches Limit dokumentiert; die ältere Anzeige bezeichnet sie als Einzeldosis. Bei stündlicher Messung fallen beide zusammen. Es wird dasselbe Feld geschrieben, ohne eine eigene Umrechnung oder neue Dosierlogik einzuführen. Die Füllstandswerte sind ganze mL; die Integration kennt das physische Kanistervolumen nicht.
+
+**KH kalibrieren:** Einen unabhängig gemessenen KH-Referenzwert (2–20 dKH) eingeben. Erst der Button sendet die Anforderung. Der Referenzwert wird nach dem Auslösen geleert; eine weitere Kalibrierung erfordert eine neue Eingabe. „KH-Kalibrierung deaktivieren“ setzt die Cloud-Anforderung auf 0, ist aber kein pH-Reset. Die tatsächliche Übernahme erfolgt gewöhnlich beim nächsten Messzyklus bzw. über die physische SYNC-Funktion; die Kalibrierung kann ca. 30 Minuten beanspruchen.
+
+**Sicherheit und Rückmeldung:** Vor jedem Schreibzugriff wird die Konfiguration frisch gelesen. Der API-Aufruf wird nicht automatisch wiederholt; anschließend werden die Cloud-Felder erneut abgefragt. Eine bestätigte Cloud-Konfiguration bedeutet noch nicht, dass die Hardware sie bereits übernommen hat. Bei unbestätigten Änderungen zuerst die nächste Messung abwarten und die tatsächlichen Werte prüfen. KH2-Pumpenkalibrierungsanteile werden beim Schreiben erhalten; unbekannte Modelle erhalten keine Aktoren. Bereits im laufenden Betrieb erfasste Dosierungen behalten ihren bisherigen Umrechnungsfaktor. Die historische Zuordnung vor einem Neustart bzw. während einer noch ausstehenden Geräteübernahme bleibt durch die verfügbaren Cloud-Daten begrenzt.
+
+pH-Offset, pH-Zweipunktkalibrierung, pH-Reset und manuelles Auslösen einer Messung sind nicht implementiert, da kein entsprechender Cloud-Aufruf nachgewiesen ist.
+
+API contract reference: [AquaWiz API reverse-engineering notes](https://github.com/stevestokes/AquaWizNotificationsApp/blob/main/docs/API_REVERSE_ENGINEERING.md). The API is unofficial; the implementation is covered by mocked tests but not yet verified by a live write on an actual controller.
 
 ## Data Storage
 

@@ -261,3 +261,17 @@ class TestAquaWizDataUpdateCoordinator:
         result = await coordinator._async_update_data()
         assert result["data"]["timestamp"] == mock_parsed_sensor_data["timestamp"]
         assert result["data"]["dosing_today"] == 0
+
+    @pytest.mark.asyncio
+    async def test_dose_factor_change_preserves_existing_daily_dose(self, coordinator, mock_parsed_sensor_data):
+        coordinator._historical_backfill_done = True
+        first = dict(mock_parsed_sensor_data, dosing=10, dkh_dosed=1)
+        second = dict(first, timestamp=first["timestamp"] + timedelta(hours=1), dosing=20)
+        coordinator.api.parse_device_config.return_value = {"ml_per_dkh": 10}
+        coordinator.api.parse_sensor_data.return_value = [first]
+        assert (await coordinator._async_update_data())["data"]["dosing_today"] == 10
+        coordinator.api.parse_device_config.return_value = {"ml_per_dkh": 20}
+        coordinator.api.parse_sensor_data.return_value = [dict(first, dosing=20), second]
+        result = await coordinator._async_update_data()
+        assert result["data"]["dosing_today"] == 30
+        assert result["data"]["dosing"] == 20

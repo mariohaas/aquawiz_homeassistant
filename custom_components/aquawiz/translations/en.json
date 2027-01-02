@@ -63,6 +63,46 @@
       "max_dosing_per_hour": {
         "name": "Maximum single dose"
       }
+    },
+    "number": {
+      "target_kh": {
+        "name": "Set target KH"
+      },
+      "kh_tolerance": {
+        "name": "Set KH warning threshold"
+      },
+      "measurement_interval": {
+        "name": "Set measurement interval"
+      },
+      "sleep_start": {
+        "name": "Sleep start hour"
+      },
+      "sleep_end": {
+        "name": "Sleep end hour"
+      },
+      "ml_per_dkh": {
+        "name": "Set dosing factor"
+      },
+      "max_dosing_per_hour": {
+        "name": "Set maximum dosing"
+      },
+      "dosing_container_remaining": {
+        "name": "Set remaining solution"
+      },
+      "dosing_container_warning": {
+        "name": "Set low-fill warning threshold"
+      },
+      "kh_calibration_reference": {
+        "name": "KH calibration reference"
+      }
+    },
+    "button": {
+      "kh_calibrate": {
+        "name": "Calibrate KH"
+      },
+      "kh_calibration_disable": {
+        "name": "Disable KH calibration"
+      }
     }
   }
 }

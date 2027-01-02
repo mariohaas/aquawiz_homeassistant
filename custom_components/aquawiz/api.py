@@ -11,6 +11,7 @@ import aiohttp
 from homeassistant.util import dt as dt_util
 
 from .const import API_AUTH_ENDPOINT, API_BASE_URL, API_QUERY_ENDPOINT
+from .settings import WRITABLE_FIELDS, decode
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -209,23 +210,62 @@ class AquaWizAPI:
         }
 
         try:
-            async with session.post(url, json=json_data) as response:
+            async with session.post(
+                url, json=json_data,
+                headers={"Authorization": f"Bearer {self._access_token}"},
+                timeout=aiohttp.ClientTimeout(total=20),
+            ) as response:
                 if response.status == 200:
                     return await response.json()
                 else:
                     text = await response.text()
                     raise AquaWizAPIError(f"Device config request failed: {response.status} - {text}")
-        except aiohttp.ClientError as exc:
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
             raise AquaWizAPIError(f"Connection error: {exc}")
+
+    async def write_device_config(
+        self, username: str, password: str, device_id: str, fields: dict[str, str]
+    ) -> None:
+        """Submit one explicit cloud configuration request; never retry a write."""
+        if not fields or not fields.keys() <= WRITABLE_FIELDS or any(
+            not isinstance(value, str) or not value.isascii() or not value.isdecimal()
+            for value in fields.values()
+        ):
+            raise AquaWizAPIError("Invalid writable settings")
+        await self._ensure_authenticated(username, password)
+        session = await self._get_session()
+        body = {
+            "user": username,
+            "token": {"access_token": self._access_token},
+            "serial": device_id.upper(),
+            **fields,
+        }
+        try:
+            async with session.post(
+                f"{API_BASE_URL}/KH/start-config",
+                json=body,
+                headers={"Authorization": f"Bearer {self._access_token}"},
+                timeout=aiohttp.ClientTimeout(total=20),
+                allow_redirects=False,
+            ) as response:
+                if not 200 <= response.status < 300:
+                    if response.status in (401, 403):
+                        self._access_token = None
+                    raise AquaWizAPIError(f"Cloud write not confirmed (HTTP {response.status})")
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise AquaWizAPIError(
+                "Cloud write outcome unknown; check the current settings before resubmitting"
+            ) from exc
 
     def parse_device_config(self, config_response: dict[str, Any]) -> dict[str, Any]:
         """Parse device config response into usable values."""
         tolerance = _nonnegative_number(config_response.get("field15"))
         firmware = _nonnegative_number(config_response.get("field7"))
+        serial = str(config_response.get("serial", ""))
         return {
-            "ml_per_dkh": float(config_response.get("field5", 0)),
+            "ml_per_dkh": decode("ml_per_dkh", config_response, serial) or 0,
             "dosing_container_remaining": int(float(config_response.get("field14", 0))),
-            "max_dosing_per_hour": int(float(config_response.get("field6", 0))),
+            "max_dosing_per_hour": decode("max_dosing_per_hour", config_response, serial) or 0,
             "target_kh": float(config_response.get("field8", 0)) / 1000,
             "kh_tolerance": tolerance / 1000 if tolerance is not None else None,
             "dosing_container_warning": _nonnegative_number(config_response.get("field16")),

@@ -63,6 +63,46 @@
       "max_dosing_per_hour": {
         "name": "Maximale Einzeldosis"
       }
+    },
+    "number": {
+      "target_kh": {
+        "name": "Ziel-KH einstellen"
+      },
+      "kh_tolerance": {
+        "name": "KH-Warnschwelle einstellen"
+      },
+      "measurement_interval": {
+        "name": "Messintervall einstellen"
+      },
+      "sleep_start": {
+        "name": "Ruhezeit Beginn"
+      },
+      "sleep_end": {
+        "name": "Ruhezeit Ende"
+      },
+      "ml_per_dkh": {
+        "name": "Dosierfaktor einstellen"
+      },
+      "max_dosing_per_hour": {
+        "name": "Maximale Dosierung einstellen"
+      },
+      "dosing_container_remaining": {
+        "name": "Kanisterfüllstand einstellen"
+      },
+      "dosing_container_warning": {
+        "name": "Füllstandswarnschwelle einstellen"
+      },
+      "kh_calibration_reference": {
+        "name": "KH-Kalibrierung Referenzwert"
+      }
+    },
+    "button": {
+      "kh_calibrate": {
+        "name": "KH kalibrieren"
+      },
+      "kh_calibration_disable": {
+        "name": "KH-Kalibrierung deaktivieren"
+      }
     }
   }
 }
